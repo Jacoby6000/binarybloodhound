@@ -60,7 +60,7 @@ fn write_pattern(bytes: &mut [u8], offset: usize, signature: &str, targets: &[u6
     }
 }
 
-fn relative(bytes: &mut [u8], offset: usize, opcode: &[u8], target: u64) {
+pub(super) fn relative(bytes: &mut [u8], offset: usize, opcode: &[u8], target: u64) {
     bytes[offset..offset + opcode.len()].copy_from_slice(opcode);
     let next = 0x1000 + (offset + opcode.len() + 4) as u64;
     let displacement = i32::try_from(i128::from(target) - i128::from(next)).unwrap();

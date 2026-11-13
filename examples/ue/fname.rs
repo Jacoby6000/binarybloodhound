@@ -415,6 +415,7 @@ impl_resolver_singleton!(all, StaticFNameConst, |ctx| async {
 
 #[cfg(all(test, feature = "image-pe"))]
 mod cleanup_tests {
+    use super::super::tests::relative;
     use super::*;
     use object::SectionKind;
     use patternsleuth::{
@@ -448,13 +449,6 @@ mod cleanup_tests {
             SectionKind::ReadOnlyData,
             vec![1, 0, 0, 0],
         ))
-    }
-
-    fn relative(bytes: &mut [u8], offset: usize, prefix: &[u8], target: u64) {
-        bytes[offset..offset + prefix.len()].copy_from_slice(prefix);
-        let at = offset + prefix.len();
-        let displacement = i32::try_from(target as i64 - (0x1000 + at + 4) as i64).unwrap();
-        bytes[at..at + 4].copy_from_slice(&displacement.to_le_bytes());
     }
 
     #[test]
