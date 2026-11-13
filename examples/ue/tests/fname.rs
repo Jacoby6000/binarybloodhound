@@ -312,14 +312,18 @@ fn fname_to_string_elf_matches_upstream_call_target() {
 #[cfg(feature = "image-pe")]
 fn fname_constructor_keeps_direct_prologue_priority() {
     let mut bytes = vec![0x90; 256];
-    let prologue = Pattern::new("48 89 5C 24 08 57 48 83 EC 30 48 8B D9 41 8B F8 33 C9 4C 8B DA 44 8B D1 4C 8B CA 48 85 D2 74 ?? 0F B7 02 66 85 C0").unwrap().simple.sig;
-    bytes[..prologue.len()].copy_from_slice(&prologue);
-    let fallback = Pattern::new(
-        "EB 07 48 8D 15 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 41 B8 01 00 00 00 E8 | ?? ?? ?? ??",
-    )
-    .unwrap();
-    bytes[64..64 + fallback.simple.len()].copy_from_slice(&fallback.simple.sig);
-    relative(&mut bytes, 64 + fallback.custom_offset - 1, &[0xe8], 0x4000);
+    write_pattern(
+        &mut bytes,
+        0,
+        "48 89 5C 24 08 57 48 83 EC 30 48 8B D9 41 8B F8 33 C9 4C 8B DA 44 8B D1 4C 8B CA 48 85 D2 74 ?? 0F B7 02 66 85 C0",
+        &[],
+    );
+    write_pattern(
+        &mut bytes,
+        64,
+        "EB 07 48 8D 15 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 41 B8 01 00 00 00 E8 [ ?? ?? ?? ?? ]",
+        &[0x4000],
+    );
     let image = pe_image(bytes);
     let result = image
         .resolve(models::fname::FNameCtorWchar::resolver())
@@ -336,17 +340,12 @@ fn fname_constructor_keeps_direct_prologue_priority() {
 #[cfg(feature = "image-pe")]
 fn fname_constructor_accepts_multiple_calls_to_the_same_target() {
     let mut bytes = vec![0x90; 256];
-    let fallback = Pattern::new(
-        "EB 07 48 8D 15 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 41 B8 01 00 00 00 E8 | ?? ?? ?? ??",
-    )
-    .unwrap();
     for offset in [0, 64] {
-        bytes[offset..offset + fallback.simple.len()].copy_from_slice(&fallback.simple.sig);
-        relative(
+        write_pattern(
             &mut bytes,
-            offset + fallback.custom_offset - 1,
-            &[0xe8],
-            0x4000,
+            offset,
+            "EB 07 48 8D 15 ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? 41 B8 01 00 00 00 E8 [ ?? ?? ?? ?? ]",
+            &[0x4000],
         );
     }
     let image = pe_image(bytes);
