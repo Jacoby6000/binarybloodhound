@@ -149,7 +149,6 @@ impl_resolver_singleton!(PEImage, GMallocString, |ctx| async {
 
 impl_resolver_singleton!(ElfImage, GMallocString, |ctx| async {
     use futures::try_join;
-    use std::ops::Range;
 
     let string_xref_used_by = |pattern: &'static str| async {
         let strings = scan(ctx, util::utf8_pattern(pattern)).await;
@@ -160,16 +159,12 @@ impl_resolver_singleton!(ElfImage, GMallocString, |ctx| async {
         Result::<Vec<_>>::Ok(util::scan_xcalls(ctx, &fns).await)
     };
 
-    let find_string_pattern1 = || async { string_xref_used_by("/proc/meminfo\0").await };
-
-    let find_string_pattern2 = || async {
-        let fns2 = string_xref_used_by("Refusing to run with the root privileges.\n\0").await?;
-        let fns2 = fns2.iter().map(|&x| x..(x + 24)).collect_vec();
-        // another possible address for FMemory::GCreateMalloc
-        Result::<Vec<Range<_>>>::Ok(fns2)
-    };
-
-    let (fns, fns2) = try_join!(find_string_pattern1(), find_string_pattern2())?;
+    let (fns, fns2) = try_join!(
+        string_xref_used_by("/proc/meminfo\0"),
+        string_xref_used_by("Refusing to run with the root privileges.\n\0"),
+    )?;
+    // another possible address for FMemory::GCreateMalloc
+    let fns2 = fns2.into_iter().map(|x| x..x + 24).collect_vec();
 
     let fns = fns
         .into_iter()
@@ -201,3 +196,59 @@ impl_resolver_singleton!(ElfImage, GMallocString, |ctx| async {
 
     Ok(Self(try_ensure_one(fns)?))
 });
+
+#[cfg(all(test, feature = "image-elf"))]
+mod tests {
+    use super::*;
+    use crate::ue::tests::{elf_two_function_image, relative};
+
+    #[test]
+    fn elf_string_anchors_preserve_caller_window_and_matching_loads() {
+        for (distance, equal_loads, expected) in [
+            (16, true, Some(0x1380)),
+            (23, true, Some(0x1380)),
+            (24, true, None),
+            (16, false, None),
+        ] {
+            let mut bytes = vec![0x90; 0x400];
+            for (start, target, text) in [
+                (0, 0x1200, "/proc/meminfo\0"),
+                (
+                    0x40,
+                    0x1240,
+                    "Refusing to run with the root privileges.\n\0",
+                ),
+            ] {
+                relative(&mut bytes, start, &[0x48, 0x8d, 0x05], target);
+                bytes[start + 7] = 0xc3;
+                let offset = (target - 0x1000) as usize;
+                bytes[offset..offset + text.len()].copy_from_slice(text.as_bytes());
+            }
+            relative(&mut bytes, 0x100, &[0xe8], 0x1040);
+            let caller = 0x100 + distance;
+            relative(&mut bytes, caller, &[0xe8], 0x1000);
+            relative(&mut bytes, caller + 5, &[0x48, 0x8b, 0x3d], 0x1380);
+            relative(
+                &mut bytes,
+                caller + 12,
+                &[0x48, 0x8b, 0x3d],
+                if equal_loads { 0x1380 } else { 0x1390 },
+            );
+            bytes[caller + 19] = 0xc3;
+            let image = elf_two_function_image(bytes);
+            let result = image.resolve(GMallocString::resolver());
+            let upstream =
+                image.resolve(patternsleuth::resolvers::unreal::gmalloc::GMallocString::resolver());
+
+            assert_eq!(result.as_ref().ok().map(|value| value.0), expected);
+            assert_eq!(
+                result
+                    .map(|value| value.0)
+                    .map_err(|error| error.to_string()),
+                upstream
+                    .map(|value| value.0)
+                    .map_err(|error| error.to_string())
+            );
+        }
+    }
+}

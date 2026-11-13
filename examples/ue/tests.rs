@@ -77,7 +77,7 @@ fn two_function_image(bytes: Vec<u8>) -> Image<'static> {
 }
 
 #[cfg(feature = "image-elf")]
-fn elf_two_function_image(bytes: Vec<u8>) -> Image<'static> {
+pub(super) fn elf_two_function_image(bytes: Vec<u8>) -> Image<'static> {
     let image = image(bytes);
     Image::from_memory(
         0x1000,
