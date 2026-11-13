@@ -856,12 +856,11 @@ fn modify_with_chooses_a_different_offset_for_each_match_from_memory() {
 
 #[test]
 fn modify_with_preserves_callback_order_duplicates_and_absolute_addresses() {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let captured = Arc::clone(&seen);
-    let matcher = patterns(&["AA DD CC", "AA BB CC", "AA DD CC"]).modify_with(move |address| {
-        captured.lock().unwrap().push(*address.value);
+    let seen = Mutex::new(Vec::new());
+    let matcher = patterns(&["AA DD CC", "AA BB CC", "AA DD CC"]).modify_with(|address| {
+        seen.lock().unwrap().push(*address.value);
         // This is an absolute address, not an offset or a memory read.
         Ok(0)
     });
@@ -885,12 +884,11 @@ fn modify_with_skips_callback_on_empty_input_or_inner_error() {
 
 #[test]
 fn modify_with_stops_at_first_callback_error() {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let captured = Arc::clone(&seen);
-    let matcher = patterns(&["AA ?? CC"]).modify_with(move |address| {
-        captured.lock().unwrap().push(*address.value);
+    let seen = Mutex::new(Vec::new());
+    let matcher = patterns(&["AA ?? CC"]).modify_with(|address| {
+        seen.lock().unwrap().push(*address.value);
         if *address.value == TEXT + 24 {
             bail_out!("unsupported instruction");
         }
@@ -928,17 +926,16 @@ fn modify_with_propagates_memory_and_checked_arithmetic_errors() {
 
 #[test]
 fn filter_preserves_order_duplicates_and_passes_image_context() {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let captured = Arc::clone(&seen);
+    let seen = Mutex::new(Vec::new());
     let expected = vec![TEXT + 24, TEXT + 8, TARGET, TEXT + 24];
     let keep = [TEXT + 24, TARGET];
     let matcher = patterns(&["AA DD CC", "AA BB CC", "AA DD CC"])
         .with_context()
-        .filter(move |(ctx, address)| {
+        .filter(|(ctx, address)| {
             assert!(!ctx.image().memory.sections().is_empty());
-            captured.lock().unwrap().push(*address.value);
+            seen.lock().unwrap().push(*address.value);
             keep.contains(&address.value)
         });
     assert_eq!(
@@ -975,14 +972,13 @@ fn filter_handles_all_none_empty_and_inner_errors() {
 #[test]
 fn filter_modify_preserves_callback_order_duplicates_and_absolute_addresses() {
     use patternsleuth::MemoryTrait;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let captured = Arc::clone(&seen);
+    let seen = Mutex::new(Vec::new());
     let matcher = patterns(&["AA DD CC", "AA BB CC", "AA DD CC"])
         .with_context()
-        .filter_modify(move |(ctx, address)| {
-            captured.lock().unwrap().push(*address.value);
+        .filter_modify(|(ctx, address)| {
+            seen.lock().unwrap().push(*address.value);
             Ok((ctx.image().memory.u8(*address.value + 1)? == 0xdd).then_some(0))
         });
     assert_eq!(run(&scan_image(), matcher).unwrap(), [0, 0]);
@@ -1016,12 +1012,11 @@ fn filter_modify_handles_all_none_empty_and_inner_errors() {
 
 #[test]
 fn filter_modify_stops_at_first_error_after_dropped_results() {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let captured = Arc::clone(&seen);
-    let matcher = patterns(&["AA ?? CC"]).filter_modify(move |address| {
-        captured.lock().unwrap().push(*address.value);
+    let seen = Mutex::new(Vec::new());
+    let matcher = patterns(&["AA ?? CC"]).filter_modify(|address| {
+        seen.lock().unwrap().push(*address.value);
         if *address.value == TEXT + 24 {
             bail_out!("filter modification failed");
         }

@@ -600,7 +600,7 @@ fn walk_disassembly_state_does_not_require_sync() {
 #[test]
 fn walk_disassembly_control_traces_match_native_across_branch_graphs() {
     use patternsleuth::disassemble::{Control as NativeControl, disassemble};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     for seed in 0..64_u64 {
         let mut text = vec![0x90; 256];
@@ -640,14 +640,13 @@ fn walk_disassembly_control_traces_match_native_across_branch_graphs() {
             })
         })
         .unwrap();
-        let trace = Arc::new(Mutex::new(Vec::new()));
-        let observed = Arc::clone(&trace);
+        let trace = Mutex::new(Vec::new());
         let matcher = BinaryMatcher::address(TEXT)
             .root_functions()
             .walk_disassembly(
                 |_| (),
-                move |(), instruction| {
-                    observed.lock().unwrap().push(instruction.ip());
+                |(), instruction| {
+                    trace.lock().unwrap().push(instruction.ip());
                     Ok(match action(instruction.ip()) {
                         0 => Control::Continue(()),
                         1 => Control::Follow(()),
