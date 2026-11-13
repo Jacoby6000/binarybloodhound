@@ -415,40 +415,18 @@ impl_resolver_singleton!(all, StaticFNameConst, |ctx| async {
 
 #[cfg(all(test, feature = "image-pe"))]
 mod cleanup_tests {
-    use super::super::tests::relative;
+    use super::super::tests::{pe_image_with_functions, relative};
     use super::*;
-    use object::SectionKind;
-    use patternsleuth::{
-        NamedMemorySection,
-        image::{Image, ImageType},
-        scanner::Pattern,
-    };
+    use patternsleuth::{image::Image, scanner::Pattern};
 
     fn image(bytes: Vec<u8>) -> Image<'static> {
-        let image = super::super::tests::image(bytes);
-        Image::from_memory(
-            0x1000,
-            image.memory,
-            ImageType::PEImage(patternsleuth::image::pe::PEImage {
-                exception_directory_range: 0x3000..0x300c,
-                exception_children_cache: Default::default(),
-            }),
-        )
-        .with_section(NamedMemorySection::new(
-            ".pdata".into(),
+        pe_image_with_functions(
+            bytes,
             0x3000,
-            SectionKind::ReadOnlyData,
-            [0_u32, 0x80, 0x2100]
-                .into_iter()
-                .flat_map(u32::to_le_bytes)
-                .collect::<Vec<_>>(),
-        ))
-        .with_section(NamedMemorySection::new(
-            ".xdata".into(),
+            &[[0, 0x80, 0x2100]],
             0x3100,
-            SectionKind::ReadOnlyData,
             vec![1, 0, 0, 0],
-        ))
+        )
     }
 
     #[test]

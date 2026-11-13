@@ -107,28 +107,47 @@ fn object_image(message: &str, wide: bool) -> Image<'static> {
 
 #[cfg(feature = "image-pe")]
 fn pe_image(bytes: Vec<u8>) -> Image<'static> {
+    pe_image_with_functions(
+        bytes,
+        0x2000,
+        &[[0, 0x40, 0x2000], [0x40, 0x80, 0x2004]],
+        0x3000,
+        [1, 0, 0, 0].repeat(2),
+    )
+}
+
+#[cfg(feature = "image-pe")]
+pub(super) fn pe_image_with_functions(
+    bytes: Vec<u8>,
+    pdata_address: u64,
+    functions: &[[u32; 3]],
+    xdata_address: u64,
+    unwind_info: Vec<u8>,
+) -> Image<'static> {
     let image = image(bytes);
     Image::from_memory(
         0x1000,
         image.memory,
         ImageType::PEImage(patternsleuth::image::pe::PEImage {
-            exception_directory_range: 0x2000..0x2018,
+            exception_directory_range: pdata_address..pdata_address + functions.len() as u64 * 12,
             exception_children_cache: Default::default(),
         }),
     )
     .with_section(NamedMemorySection::new(
         ".pdata".into(),
-        0x2000,
+        pdata_address,
         SectionKind::ReadOnlyData,
-        [0_u32, 0x40, 0x2000, 0x40, 0x80, 0x2004]
-            .into_iter()
+        functions
+            .iter()
+            .flatten()
+            .copied()
             .flat_map(u32::to_le_bytes)
             .collect::<Vec<_>>(),
     ))
     .with_section(NamedMemorySection::new(
         ".xdata".into(),
-        0x3000,
+        xdata_address,
         SectionKind::ReadOnlyData,
-        [1, 0, 0, 0].repeat(2),
+        unwind_info,
     ))
 }
