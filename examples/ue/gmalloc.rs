@@ -187,10 +187,10 @@ impl_resolver_singleton!(ElfImage, GMallocString, |ctx| async {
                 }
                 Ok(Control::Continue)
             })?;
-            Ok(
-                (possible_gmalloc.len() == 2 && possible_gmalloc[0] == possible_gmalloc[1])
-                    .then_some(possible_gmalloc[0]),
-            )
+            Ok(match possible_gmalloc.as_slice() {
+                [first, second] if first == second => Some(*first),
+                _ => None,
+            })
         })
         .flatten_ok();
 
@@ -202,6 +202,55 @@ mod tests {
     use super::*;
     use crate::ue::tests::{elf_two_function_image, relative};
 
+    fn string_anchor_bytes(distance: usize, loads: &[u64]) -> Vec<u8> {
+        let mut bytes = vec![0x90; 0x400];
+        for (start, target, text) in [
+            (0, 0x1200, "/proc/meminfo\0"),
+            (
+                0x40,
+                0x1240,
+                "Refusing to run with the root privileges.\n\0",
+            ),
+        ] {
+            relative(&mut bytes, start, &[0x48, 0x8d, 0x05], target);
+            bytes[start + 7] = 0xc3;
+            let offset = (target - 0x1000) as usize;
+            bytes[offset..offset + text.len()].copy_from_slice(text.as_bytes());
+        }
+        relative(&mut bytes, 0x100, &[0xe8], 0x1040);
+        let caller = 0x100 + distance;
+        relative(&mut bytes, caller, &[0xe8], 0x1000);
+        for (index, target) in loads.iter().enumerate() {
+            relative(
+                &mut bytes,
+                caller + 5 + index * 7,
+                &[0x48, 0x8b, 0x3d],
+                *target,
+            );
+        }
+        bytes[caller + 5 + loads.len() * 7] = 0xc3;
+        bytes
+    }
+
+    #[test]
+    fn elf_string_anchor_load_cardinality() {
+        for (loads, expected) in [
+            (&[][..], None),
+            (&[0x1380][..], None),
+            (&[0x1380, 0x1380][..], Some(0x1380)),
+            (&[0x1380, 0x1390][..], None),
+            (&[0x1380, 0x1380, 0x1380][..], None),
+        ] {
+            let image = elf_two_function_image(string_anchor_bytes(16, loads));
+            let result = image.resolve(GMallocString::resolver());
+
+            assert_eq!(result.as_ref().ok().map(|value| value.0), expected);
+            if expected.is_none() {
+                assert!(result.is_err(), "loads: {loads:?}");
+            }
+        }
+    }
+
     #[test]
     fn elf_string_anchors_preserve_caller_window_and_matching_loads() {
         for (distance, equal_loads, expected) in [
@@ -210,31 +259,10 @@ mod tests {
             (24, true, None),
             (16, false, None),
         ] {
-            let mut bytes = vec![0x90; 0x400];
-            for (start, target, text) in [
-                (0, 0x1200, "/proc/meminfo\0"),
-                (
-                    0x40,
-                    0x1240,
-                    "Refusing to run with the root privileges.\n\0",
-                ),
-            ] {
-                relative(&mut bytes, start, &[0x48, 0x8d, 0x05], target);
-                bytes[start + 7] = 0xc3;
-                let offset = (target - 0x1000) as usize;
-                bytes[offset..offset + text.len()].copy_from_slice(text.as_bytes());
-            }
-            relative(&mut bytes, 0x100, &[0xe8], 0x1040);
-            let caller = 0x100 + distance;
-            relative(&mut bytes, caller, &[0xe8], 0x1000);
-            relative(&mut bytes, caller + 5, &[0x48, 0x8b, 0x3d], 0x1380);
-            relative(
-                &mut bytes,
-                caller + 12,
-                &[0x48, 0x8b, 0x3d],
-                if equal_loads { 0x1380 } else { 0x1390 },
+            let bytes = string_anchor_bytes(
+                distance,
+                &[0x1380, if equal_loads { 0x1380 } else { 0x1390 }],
             );
-            bytes[caller + 19] = 0xc3;
             let image = elf_two_function_image(bytes);
             let result = image.resolve(GMallocString::resolver());
             let upstream =
