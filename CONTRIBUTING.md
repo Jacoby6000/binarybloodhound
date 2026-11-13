@@ -19,4 +19,9 @@ single backend locally, replace `--all-features` with
 `--no-default-features --features image-pe` or
 `--no-default-features --features image-elf`. At least one backend is required.
 
-These checks compile tests but do not run them; use `cargo test` separately.
+These checks compile tests but do not run them. Run both suites separately:
+
+```sh
+cargo test --all-features
+cargo test --all-features --example ue
+```
