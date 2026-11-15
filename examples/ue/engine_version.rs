@@ -255,12 +255,13 @@ impl_resolver!(ElfImage, EngineVersionStrings, |ctx| async {
         .with_context()
         .map_filter(|(ctx, node)| ctx.image().memory.read_wstring(*node.value).ok())
         .try_transform(|nodes| {
-            if nodes.len() != 2 {
+            let [first, second] = nodes.as_slice() else {
                 bail_out!("not found");
-            }
-            let mut names: Vec<_> = nodes.iter().map(|node| node.value.as_str()).collect();
+            };
+            let mut names = [first.value.as_str(), second.value.as_str()];
             names.sort();
-            Ok((names[0].to_owned(), names[1].to_owned()))
+            let [branch_name, build_version] = names;
+            Ok((branch_name.to_owned(), build_version.to_owned()))
         });
 
     let build_date = BinaryMatcher::patterns(
@@ -273,16 +274,13 @@ impl_resolver!(ElfImage, EngineVersionStrings, |ctx| async {
     .with_context()
     .map_filter(|(ctx, node)| ctx.image().memory.read_wstring(*node.value).ok())
     .filter(|p| {
-        let sp = p.split_whitespace().collect_vec();
-        if sp.len() == 3 {
-            let (dd, yyyy) = (
-                sp[1].parse::<u32>().unwrap_or(0),
-                sp[2].parse::<u32>().unwrap_or(0),
-            );
-            !(dd >= 32 || yyyy >= 2100 || yyyy <= 2000)
-        } else {
-            false
-        }
+        let mut parts = p.split_whitespace();
+        let [Some(_), Some(day), Some(year), None] = std::array::from_fn(|_| parts.next()) else {
+            return false;
+        };
+        let dd = day.parse::<u32>().unwrap_or(0);
+        let yyyy = year.parse::<u32>().unwrap_or(0);
+        !(dd >= 32 || yyyy >= 2100 || yyyy <= 2000)
     })
     .ensure_one();
 

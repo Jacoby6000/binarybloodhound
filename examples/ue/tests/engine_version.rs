@@ -89,6 +89,83 @@ fn engine_version_strings_elf_pipeline_matches_upstream() {
 }
 
 #[test]
+#[cfg(feature = "image-elf")]
+fn engine_version_strings_elf_requires_exactly_two_names_without_deduplication() {
+    for names in [
+        &[][..],
+        &["++UE5+Release-5.3"][..],
+        &["++UE5+Release-5.3-CL-123", "++UE5+Release-5.3"][..],
+        &["++UE5+Release-5.3", "++UE5+Release-5.3"][..],
+        &[
+            "++UE5+Release-5.3",
+            "++UE5+Release-5.4",
+            "++UE5+Release-5.5",
+        ][..],
+    ] {
+        let mut bytes = util::utf16("Jan 01 2024\0");
+        for name in names {
+            bytes.extend(util::utf16(name));
+            bytes.extend([0, 0]);
+        }
+        let image = image(bytes);
+        let result = image.resolve(models::version::EngineVersionStrings::resolver());
+        let upstream = image.resolve(
+            patternsleuth::resolvers::unreal::engine_version::EngineVersionStrings::resolver(),
+        );
+
+        if names.len() == 2 {
+            let result = result.unwrap();
+            let upstream = upstream.unwrap();
+            assert_eq!(result.branch_name, upstream.branch_name);
+            assert_eq!(result.build_version, upstream.build_version);
+            assert_eq!(result.build_date, upstream.build_date);
+        } else {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                upstream.unwrap_err().to_string()
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "image-elf")]
+fn engine_version_strings_elf_preserves_native_date_validation() {
+    for (date, accepted) in [
+        ("Jan 01 2024", true),
+        ("Jan  01\t2024", true),
+        ("Jan bad 2024", true), // Native parsing treats invalid days as zero.
+        ("Jan 00 2024", true),
+        ("Jan 31 2099", true),
+        ("Jan 32 2024", false),
+        ("Jan 01 2000", false),
+        ("Jan 01 2100", false),
+        ("Jan 01 bad", false),
+        ("Jan 2024", false),
+        ("Jan 01 2024 extra", false),
+    ] {
+        let mut bytes = util::utf16("++UE5+Release-5.3\0++UE5+Release-5.3-CL-123\0");
+        bytes.extend(util::utf16(date));
+        bytes.extend([0, 0]);
+        let image = image(bytes);
+        let result = image.resolve(models::version::EngineVersionStrings::resolver());
+        let upstream = image.resolve(
+            patternsleuth::resolvers::unreal::engine_version::EngineVersionStrings::resolver(),
+        );
+
+        assert_eq!(result.is_ok(), accepted, "{date}");
+        if accepted {
+            assert_eq!(result.unwrap().build_date, upstream.unwrap().build_date);
+        } else {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                upstream.unwrap_err().to_string()
+            );
+        }
+    }
+}
+
+#[test]
 #[cfg(feature = "image-pe")]
 fn engine_version_strings_pe_pipeline_keeps_first_success() {
     let mut bytes = vec![0xcc; 512];
