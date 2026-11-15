@@ -218,6 +218,10 @@ impl_resolver_singleton!(all, UObjectConditionalPostLoad, |ctx| async {
                         }
                     }
 
+                    if local_index >= instructions.len() {
+                        break;
+                    }
+
                     // If we have a known lea register to match tails against, try to do so
                     if instructions[local_index].mnemonic() == Mnemonic::Mov
                         && instructions[local_index].op0_kind() == OpKind::Memory

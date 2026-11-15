@@ -37,6 +37,39 @@ fn indirect_post_load_bytes(text: &str, layout: usize) -> Vec<u8> {
 }
 
 #[test]
+fn post_load_tagged_pipeline_rejects_lea_at_disassembly_end() {
+    for opcode in [[0x48, 0x8d, 0x35], [0x48, 0x8d, 0x15]] {
+        let mut bytes = post_load_bytes("postloading\0");
+        // The matched LEA is the final instruction in the resolver's 0x500-byte window.
+        relative(&mut bytes, 0x500 - 7, &opcode, 0x1800);
+        #[cfg(feature = "image-pe")]
+        let image = pe_image_with_functions(
+            bytes,
+            0x2000,
+            &[[0, 0x500, 0x2000]],
+            0x3000,
+            vec![1, 0, 0, 0],
+        );
+        #[cfg(all(feature = "image-elf", not(feature = "image-pe")))]
+        let image = Image::from_memory(
+            0x1000,
+            image(bytes).memory,
+            ImageType::ElfImage(patternsleuth::image::elf::ElfImage {
+                functions: Some(std::iter::once(0x1000..0x1500).collect()),
+            }),
+        );
+        let error = image
+            .resolve(models::objects::UObjectConditionalPostLoad::resolver())
+            .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "UObjectConditionalPostLoad: expected at least one value"
+        );
+    }
+}
+
+#[test]
 fn post_load_tagged_pipeline_matches_indirect_assignment_layouts() {
     for text in ["postloading\0", "postloading_async\0"] {
         for layout in 0..5 {
