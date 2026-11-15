@@ -342,8 +342,8 @@ fn fork_propagates_right_branch_errors() {
 
 #[test]
 fn union_keeps_first_occurrences_left_then_right() {
-    let left = Matcher::from_sync(|()| Ok(vec![3, 1, 3]));
-    let right = Matcher::from_sync(|()| Ok(vec![1, 2, 2]));
+    let left = BinaryMatcher::candidates([3, 1, 3]);
+    let right = BinaryMatcher::candidates([1, 2, 2]);
     let result = run(&scan_image(), left.union(right)).unwrap();
 
     assert_eq!(result, [3, 1, 2]);
@@ -369,8 +369,8 @@ fn set_operations_without_branches_return_empty_results() {
 
 #[test]
 fn intersect_keeps_first_common_occurrences_in_left_order() {
-    let left = Matcher::from_sync(|()| Ok(vec![3, 1, 3, 2]));
-    let right = Matcher::from_sync(|()| Ok(vec![2, 3, 3]));
+    let left = BinaryMatcher::candidates([3, 1, 3, 2]);
+    let right = BinaryMatcher::candidates([2, 3, 3]);
     let result = run(&scan_image(), left.intersect(right)).unwrap();
 
     assert_eq!(result, [3, 2]);
@@ -378,8 +378,8 @@ fn intersect_keeps_first_common_occurrences_in_left_order() {
 
 #[test]
 fn intersect_all_requires_items_in_every_branch() {
-    let first = Matcher::from_sync(|()| Ok(vec![3, 1, 2]));
-    let second = Matcher::from_sync(|()| Ok(vec![2, 3]));
+    let first = BinaryMatcher::candidates([3, 1, 2]);
+    let second = BinaryMatcher::candidates([2, 3]);
     let third = BinaryMatcher::address(3);
     let matcher = BinaryMatcher::intersect_all([first, second, third]);
     let result = run(&scan_image(), matcher).unwrap();
@@ -389,7 +389,7 @@ fn intersect_all_requires_items_in_every_branch() {
 
 #[test]
 fn intersect_all_propagates_errors_even_after_an_empty_result() {
-    let empty = Matcher::from_sync(|()| Ok(Vec::new()));
+    let empty = BinaryMatcher::candidates([]);
     let failing = Matcher::from_sync(|()| Err(ResolveError::new_msg("branch failed")));
     let skipped = Matcher::from_sync(|()| panic!("must stop after error"));
     let matcher = BinaryMatcher::intersect_all([empty, failing, skipped]);
@@ -773,21 +773,20 @@ fn patterns_preserve_markers_in_strings_and_borrowed_parsed_patterns() {
 
 #[test]
 fn patterns_convert_inputs_once_at_construction_not_on_each_resolution() {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct CountedSignature(Arc<AtomicUsize>);
-    impl IntoPattern for CountedSignature {
+    struct CountedSignature<'a>(&'a AtomicUsize);
+    impl IntoPattern for CountedSignature<'_> {
         fn into_pattern(self) -> Result<Pattern> {
             self.0.fetch_add(1, Ordering::SeqCst);
             "AA DD CC".into_pattern()
         }
     }
 
-    let count = Arc::new(AtomicUsize::new(0));
-    let matcher = BinaryMatcher::patterns([CountedSignature(Arc::clone(&count))]).unwrap();
+    let count = AtomicUsize::new(0);
+    let matcher: BinaryMatcher<'static> =
+        BinaryMatcher::patterns([CountedSignature(&count)]).unwrap();
+
     assert_eq!(count.load(Ordering::SeqCst), 1);
     let image = scan_image();
     eval(&image, move |ctx| {
