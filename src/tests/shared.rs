@@ -2224,43 +2224,40 @@ fn call_graph() -> Image<'static> {
     construct_image(text, 5)
 }
 
+fn vtable_calls(bytes: &[u8]) -> Vec<VtableCall> {
+    run_stage(
+        &image(bytes.to_vec()),
+        BinaryMatcher::address(TEXT).vtable_calls(),
+        (),
+    )
+    .unwrap()
+}
+
 #[test]
-fn vtable_calls_require_the_same_object_value() {
-    use iced_x86::Register;
-    let mut bytes = vec![0x48, 0x8b, 0x41, 0x10, 0xff, 0x50, 0x28, 0xc3];
-    let calls = |bytes: &[u8]| {
-        let mut text = vec![0x90; 256];
-        text[..bytes.len()].copy_from_slice(bytes);
-        run_stage(
-            &image(text),
-            BinaryMatcher::address(TEXT).vtable_calls(),
-            (),
-        )
-        .unwrap()
-    };
+fn vtable_calls_report_the_callsite_and_both_offsets() {
+    let bytes = [0x48, 0x8b, 0x41, 16, 0xff, 0x50, 40, 0xc3];
     assert_eq!(
-        calls(&bytes),
+        vtable_calls(&bytes),
         [VtableCall {
             site: InstructionSite(TEXT + 4),
             vptr_byte_offset: 16,
             slot_byte_offset: 40,
-            object_instance_origin: ValueOrigin::EntryRegister(Register::RCX)
+            object_instance_origin: ValueOrigin::EntryRegister(iced_x86::Register::RCX),
         }]
     );
-    bytes.splice(4..4, [0x48, 0x89, 0xd1]); // replace this with RDX
-    assert!(calls(&bytes).is_empty());
-    // Load the same field twice; equal descriptions don't establish value identity.
-    assert!(
-        calls(&[
-            0x48, 0x8b, 0x0e, 0x48, 0x8b, 0x01, 0x48, 0x8b, 0x0e, 0xff, 0x50, 8, 0xc3
-        ])
-        .is_empty()
-    );
-    // One branch changes the object between the table load and the call.
-    assert!(
-        calls(&[
-            0x48, 0x8b, 0x01, 0x74, 3, 0x48, 0x89, 0xd1, 0xff, 0x50, 8, 0xc3
-        ])
-        .is_empty()
-    );
+}
+
+#[test_case::test_case(&[0x48, 0x8b, 0x01, 0x48, 0x89, 0xd1]; "object replaced after table load")]
+#[test_case::test_case(&[0x48, 0x8b, 0x0e, 0x48, 0x8b, 0x01, 0x48, 0x8b, 0x0e]; "second load from same field")]
+#[test_case::test_case(&[0x48, 0x8b, 0x01, 0x74, 3, 0x48, 0x89, 0xd1]; "object replaced on one path")]
+fn unproven_vtable_receiver_is_not_a_candidate(setup: &[u8]) {
+    let mut bytes = setup.to_vec();
+    bytes.extend_from_slice(&[0xff, 0x50, 8, 0xc3]); // call [rax + 8]; ret
+    assert!(vtable_calls(&bytes).is_empty());
+}
+
+#[test]
+fn far_pointer_call_is_not_a_vtable_slot() {
+    // mov rax,[rcx]; call far [rax + 8]; ret
+    assert!(vtable_calls(&[0x48, 0x8b, 0x01, 0x48, 0xff, 0x58, 8, 0xc3]).is_empty());
 }

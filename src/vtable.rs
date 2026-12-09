@@ -6,14 +6,17 @@ use iced_x86::{
     FlowControl, Instruction, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
 };
 use patternsleuth::resolvers::{ResolveError, Result};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+};
 
 // Value identity is separate from its description. Two evaluations of the same
 // load create distinct allocations; register copies share one allocation.
 struct Value {
     origin: ValueOrigin,
     size: usize,
-    loaded_from: Option<(std::sync::Weak<Value>, i64)>,
+    loaded_from: Option<(Weak<Value>, i64)>,
 }
 impl Value {
     fn new(origin: ValueOrigin) -> Arc<Self> {
@@ -37,7 +40,7 @@ impl Default for VtableCallTracker {
         Self {
             regs: std::array::from_fn(|i| {
                 Some(Value::new(ValueOrigin::EntryRegister(
-                    Register::values().nth(Register::RAX as usize + i).unwrap(),
+                    Register::RAX + i as u32,
                 )))
             }),
         }
@@ -45,9 +48,11 @@ impl Default for VtableCallTracker {
 }
 impl VtableCallTracker {
     fn get(&self, reg: Register) -> Option<&Arc<Value>> {
-        reg.is_gpr64()
-            .then(|| self.regs[reg.number()].as_ref())
-            .flatten()
+        if reg.is_gpr64() {
+            self.regs[reg.number()].as_ref()
+        } else {
+            None
+        }
     }
     /// Source of a 64-bit register before the next instruction, when known.
     pub fn origin(&self, reg: Register) -> Option<&ValueOrigin> {
@@ -66,36 +71,47 @@ impl VtableCallTracker {
                 ValueOrigin::ImageAddress(slot)
             });
         }
-        let base = self.get(op.memory_base());
-        let index = self.get(op.memory_index());
-        let offset = op.memory_displacement64() as i64;
-        let size = 2 + base.map_or(0, |v| v.size) + index.map_or(0, |v| v.size);
-        let direct_field = load && op.memory_index() == Register::None && base.is_some();
-        let loaded_from = if direct_field {
-            base.map(|v| (Arc::downgrade(v), offset))
-        } else {
-            None
-        };
-        let origin = if size > 64
-            || (!op.memory_base().is_gpr64() && op.memory_base() != Register::None)
-            || (!op.memory_index().is_gpr64() && op.memory_index() != Register::None)
+        // A 32-bit address calculation truncates the input registers. It cannot
+        // establish identity with the full 64-bit object passed in RCX.
+        let base = op.memory_base();
+        let index = op.memory_index();
+        if [base, index]
+            .iter()
+            .any(|reg| *reg != Register::None && !reg.is_gpr64())
         {
+            return Value::new(ValueOrigin::Unclassified);
+        }
+        let displacement = op.memory_displacement64() as i64;
+        let field_base = self.get(base).filter(|_| load && index == Register::None);
+        let size = 2 + [base, index]
+            .into_iter()
+            .filter_map(|reg| self.get(reg))
+            .map(|v| v.size)
+            .sum::<usize>();
+        // Bound recursive provenance copies independently of the identity used for call matching.
+        const MAX_ORIGIN_SIZE: usize = 64;
+        let origin = if size > MAX_ORIGIN_SIZE {
             ValueOrigin::Unclassified
-        } else if let Some(obj) = base.filter(|_| direct_field) {
+        } else if let Some(object) = field_base {
             ValueOrigin::FieldLoad {
-                base: Box::new(obj.origin.clone()),
-                byte_offset: offset,
+                base: Box::new(object.origin.clone()),
+                byte_offset: displacement,
             }
         } else {
-            let operand = |r| {
-                (r != Register::None)
-                    .then(|| Box::new(self.origin(r).cloned().unwrap_or(ValueOrigin::Unclassified)))
+            let operand = |reg| {
+                (reg != Register::None).then(|| {
+                    Box::new(
+                        self.origin(reg)
+                            .cloned()
+                            .unwrap_or(ValueOrigin::Unclassified),
+                    )
+                })
             };
             let address = ValueOrigin::AddressExpression {
-                base: operand(op.memory_base()),
-                index: operand(op.memory_index()),
+                base: operand(base),
+                index: operand(index),
                 scale: op.memory_index_scale() as u8,
-                displacement: offset,
+                displacement,
             };
             if load {
                 ValueOrigin::Load {
@@ -107,13 +123,14 @@ impl VtableCallTracker {
         };
         Arc::new(Value {
             origin,
-            size: size.min(65),
-            loaded_from,
+            size: size.min(MAX_ORIGIN_SIZE + 1),
+            loaded_from: field_base.map(|v| (Arc::downgrade(v), displacement)),
         })
     }
 
     fn candidate(&self, op: &Instruction) -> Option<VtableCall> {
-        if op.op0_kind() != OpKind::Memory
+        if !op.is_call_near_indirect()
+            || op.op0_kind() != OpKind::Memory
             || op.memory_index() != Register::None
             || op.segment_prefix() != Register::None
         {
@@ -141,9 +158,7 @@ impl VtableCallTracker {
     ) -> Option<VtableCall> {
         let flow = op.flow_control();
         if matches!(flow, FlowControl::Call | FlowControl::IndirectCall) {
-            let candidate = (flow == FlowControl::IndirectCall)
-                .then(|| self.candidate(op))
-                .flatten();
+            let candidate = self.candidate(op);
             for r in [
                 Register::RCX,
                 Register::RDX,
@@ -161,7 +176,7 @@ impl VtableCallTracker {
             return candidate;
         }
         let dest = op.op0_register();
-        let value = if dest.is_gpr64() {
+        let mut value = if dest.is_gpr64() {
             match (op.mnemonic(), op.op1_kind()) {
                 (Mnemonic::Mov, OpKind::Register) => self.get(op.op1_register()).cloned(),
                 (Mnemonic::Mov, OpKind::Memory) => Some(self.memory(op, true)),
@@ -182,18 +197,21 @@ impl VtableCallTracker {
                         | OpAccess::ReadCondWrite
                 )
             {
-                self.regs[r.number()] = Some(Value::new(ValueOrigin::Unclassified));
+                let written = if r == dest { value.take() } else { None };
+                self.regs[r.number()] =
+                    Some(written.unwrap_or_else(|| Value::new(ValueOrigin::Unclassified)));
             }
-        }
-        if let Some(v) = value {
-            self.regs[dest.number()] = Some(v);
         }
         None
     }
     fn merge(&mut self, other: &Self) {
-        for (a, b) in self.regs.iter_mut().zip(&other.regs) {
-            if !matches!((a.as_ref(),b.as_ref()),(Some(x),Some(y)) if Arc::ptr_eq(x,y)) {
-                *a = None;
+        for (current, incoming) in self.regs.iter_mut().zip(&other.regs) {
+            if !current
+                .as_ref()
+                .zip(incoming.as_ref())
+                .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+            {
+                *current = None;
             }
         }
     }
@@ -210,7 +228,7 @@ pub(crate) fn calls(ctx: MatchContext<'_, '_>, root: FunctionEntry) -> Result<Ve
             "overlapping vtable-call instructions",
         ));
     }
-    let mut incoming = BTreeMap::from([(root.start, VtableCallTracker::default())]);
+    let mut incoming = HashMap::from([(root.start, VtableCallTracker::default())]);
     let mut result = Vec::new();
     let mut info = InstructionInfoFactory::new();
     for op in ops {
@@ -254,66 +272,46 @@ pub(crate) fn calls(ctx: MatchContext<'_, '_>, root: FunctionEntry) -> Result<Ve
 mod tests {
     use super::*;
     use iced_x86::{Decoder, DecoderOptions};
-    #[test]
-    fn origins_distinguish_loads_addresses_and_calls() {
-        let entry = |r| Box::new(ValueOrigin::EntryRegister(r));
-        let indexed = ValueOrigin::AddressExpression {
-            base: Some(entry(Register::RSI)),
-            index: Some(entry(Register::RDI)),
+    use test_case::test_case;
+
+    fn indexed_address() -> ValueOrigin {
+        ValueOrigin::AddressExpression {
+            base: Some(Box::new(ValueOrigin::EntryRegister(Register::RSI))),
+            index: Some(Box::new(ValueOrigin::EntryRegister(Register::RDI))),
             scale: 8,
             displacement: 16,
-        };
-        for (producer, expected) in [
-            (vec![0x48, 0x8d, 0x4c, 0xfe, 16], indexed.clone()),
-            (
-                vec![0x48, 0x8b, 0x4c, 0xfe, 16],
-                ValueOrigin::Load {
-                    address: Box::new(indexed),
-                },
-            ),
-            (
-                vec![0x48, 0x8b, 0x4e, 8],
-                ValueOrigin::FieldLoad {
-                    base: entry(Register::RSI),
-                    byte_offset: 8,
-                },
-            ),
-            (
-                vec![0x48, 0x8b, 0x0d, 0, 0, 0, 0],
-                ValueOrigin::GlobalLoad {
-                    slot: Address(0x1007),
-                },
-            ),
-            (
-                vec![0x48, 0x8d, 0x0d, 0, 0, 0, 0],
-                ValueOrigin::ImageAddress(Address(0x1007)),
-            ),
-            (
-                vec![0xe8, 0, 0, 0, 0, 0x48, 0x89, 0xc1],
-                ValueOrigin::CallReturn {
-                    site: InstructionSite(0x1000),
-                    target: Some(Address(0x1005)),
-                },
-            ),
-            (
-                vec![0xff, 0xd2, 0x48, 0x89, 0xc1],
-                ValueOrigin::CallReturn {
-                    site: InstructionSite(0x1000),
-                    target: None,
-                },
-            ),
-            (vec![0x48, 0x31, 0xd1], ValueOrigin::Unclassified),
-        ] {
-            let mut bytes = producer;
-            bytes.extend_from_slice(&[0x48, 0x8b, 0x01, 0xff, 0x50, 8]);
-            let mut tracker = VtableCallTracker::default();
-            let mut factory = InstructionInfoFactory::new();
-            let calls: Vec<_> = Decoder::with_ip(64, &bytes, 0x1000, DecoderOptions::NONE)
-                .into_iter()
-                .filter_map(|op| tracker.observe(&op, &mut factory))
-                .collect();
-            assert_eq!(calls.len(), 1);
-            assert_eq!(calls[0].object_instance_origin, expected);
         }
+    }
+
+    #[test_case(&[0x48, 0x8d, 0x4c, 0xfe, 16], indexed_address(); "indexed address")]
+    #[test_case(&[0x48, 0x8b, 0x4c, 0xfe, 16], ValueOrigin::Load { address: Box::new(indexed_address()) }; "indexed load")]
+    #[test_case(&[0x48, 0x8b, 0x4e, 8], ValueOrigin::FieldLoad { base: Box::new(ValueOrigin::EntryRegister(Register::RSI)), byte_offset: 8 }; "field load")]
+    #[test_case(&[0x48, 0x8b, 0x0d, 0, 0, 0, 0], ValueOrigin::GlobalLoad { slot: Address(0x1007) }; "global load")]
+    #[test_case(&[0x48, 0x8d, 0x0d, 0, 0, 0, 0], ValueOrigin::ImageAddress(Address(0x1007)); "image address")]
+    #[test_case(&[0x48, 0x31, 0xd1], ValueOrigin::Unclassified; "unsupported arithmetic")]
+    fn rcx_origin(bytes: &[u8], expected: ValueOrigin) {
+        assert_eq!(
+            after_instruction(bytes).origin(Register::RCX),
+            Some(&expected)
+        );
+    }
+
+    #[test_case(&[0xe8, 0, 0, 0, 0], Some(Address(0x1005)); "direct")]
+    #[test_case(&[0xff, 0xd2], None; "indirect")]
+    fn call_return_origin(bytes: &[u8], target: Option<Address>) {
+        assert_eq!(
+            after_instruction(bytes).origin(Register::RAX),
+            Some(&ValueOrigin::CallReturn {
+                site: InstructionSite(0x1000),
+                target
+            })
+        );
+    }
+
+    fn after_instruction(bytes: &[u8]) -> VtableCallTracker {
+        let mut tracker = VtableCallTracker::default();
+        let op = Decoder::with_ip(64, bytes, 0x1000, DecoderOptions::NONE).decode();
+        tracker.observe(&op, &mut InstructionInfoFactory::new());
+        tracker
     }
 }
