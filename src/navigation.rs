@@ -90,6 +90,17 @@ impl<
         self.with_context()
             .try_expand(|(ctx, node)| function_calls(ctx, node.address()))
     }
+    /// Find Windows x64 virtual-call candidates in a forward-only root function.
+    /// Requires a matching RCX object and table load. Conflicting register facts
+    /// are forgotten at joins. See [`crate::ValueOrigin`] for representable sources.
+    pub fn vtable_calls(self) -> Matcher<'scope, I, crate::VtableCall, Variable, Trace<T, P>> {
+        self.with_context().try_expand(|(ctx, node)| {
+            let Some(root) = root_entry(ctx.image(), node.address())? else {
+                return Ok(Vec::new());
+            };
+            crate::vtable::calls(ctx, root)
+        })
+    }
     pub fn callees(self) -> Matcher<'scope, I, Address, Variable, Trace<Call, Trace<T, P>>> {
         self.calls().map(|node| node.value.target)
     }

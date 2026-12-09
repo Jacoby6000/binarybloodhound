@@ -2223,3 +2223,44 @@ fn call_graph() -> Image<'static> {
 
     construct_image(text, 5)
 }
+
+#[test]
+fn vtable_calls_require_the_same_object_value() {
+    use iced_x86::Register;
+    let mut bytes = vec![0x48, 0x8b, 0x41, 0x10, 0xff, 0x50, 0x28, 0xc3];
+    let calls = |bytes: &[u8]| {
+        let mut text = vec![0x90; 256];
+        text[..bytes.len()].copy_from_slice(bytes);
+        run_stage(
+            &image(text),
+            BinaryMatcher::address(TEXT).vtable_calls(),
+            (),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        calls(&bytes),
+        [VtableCall {
+            site: InstructionSite(TEXT + 4),
+            vptr_byte_offset: 16,
+            slot_byte_offset: 40,
+            object_instance_origin: ValueOrigin::EntryRegister(Register::RCX)
+        }]
+    );
+    bytes.splice(4..4, [0x48, 0x89, 0xd1]); // replace this with RDX
+    assert!(calls(&bytes).is_empty());
+    // Load the same field twice; equal descriptions don't establish value identity.
+    assert!(
+        calls(&[
+            0x48, 0x8b, 0x0e, 0x48, 0x8b, 0x01, 0x48, 0x8b, 0x0e, 0xff, 0x50, 8, 0xc3
+        ])
+        .is_empty()
+    );
+    // One branch changes the object between the table load and the call.
+    assert!(
+        calls(&[
+            0x48, 0x8b, 0x01, 0x74, 3, 0x48, 0x89, 0xd1, 0xff, 0x50, 8, 0xc3
+        ])
+        .is_empty()
+    );
+}

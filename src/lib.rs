@@ -35,6 +35,8 @@ mod pipeline;
 mod provenance;
 mod sets;
 mod sources;
+mod vtable;
+pub use vtable::VtableCallTracker;
 
 pub use captures::{Capture, PatternMatch};
 pub use cardinality::{Cardinality, ExactlyOne, Variable};
@@ -43,7 +45,9 @@ pub use context::WithContext;
 pub use disassembly::Control;
 pub use evaluation::MatchContext;
 pub use navigation::stages;
-pub use nodes::{Address, Call, FunctionEntry, HasAddress, InstructionSite};
+pub use nodes::{
+    Address, Call, FunctionEntry, HasAddress, InstructionSite, ValueOrigin, VtableCall,
+};
 pub use pipeline::{Matcher, Resolved};
 pub use provenance::{Composition, Contributor, Function, Reference, Trace};
 pub use sources::IntoPattern;
