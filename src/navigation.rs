@@ -72,6 +72,11 @@ impl<
     pub fn callers(self) -> Matcher<'scope, I, InstructionSite, Variable, Trace<T, P>> {
         self.reference_sites(ReferenceKind::Calls)
     }
+    /// Find reachable direct near-call instructions that target this address exactly.
+    /// Requires a known function root. Tail jumps and pointer references do not qualify.
+    pub fn direct_callers(self) -> Matcher<'scope, I, InstructionSite, Variable, Trace<T, P>> {
+        self.reference_sites(ReferenceKind::DirectCalls)
+    }
     fn reference_sites(
         self,
         kind: ReferenceKind,
@@ -138,6 +143,7 @@ impl<
 
 #[derive(Clone, Copy)]
 enum ReferenceKind {
+    DirectCalls,
     Data,
     Calls,
     Both,
@@ -168,6 +174,13 @@ impl<
             let mut result = Vec::new();
             for node in self.matcher.run_in(input, ctx).await? {
                 let address = node.address();
+                if matches!(self.kind, ReferenceKind::DirectCalls) {
+                    result.extend(Trace::children(
+                        crate::functions::direct_callers(ctx, address).await?,
+                        node,
+                    ));
+                    continue;
+                }
                 let calls_only = matches!(self.kind, ReferenceKind::Calls);
                 let mut addresses = ctx.references(&[address], calls_only).await;
                 if matches!(self.kind, ReferenceKind::Both) {
@@ -298,6 +311,10 @@ pub mod stages {
     pub fn callers<'scope, T: HasAddress + Send + Sync + 'scope, P: Send + Sync + 'scope>()
     -> Stage<'scope, T, InstructionSite, P> {
         Matcher::nodes::<T, P>().callers()
+    }
+    pub fn direct_callers<'scope, T: HasAddress + Send + Sync + 'scope, P: Send + Sync + 'scope>()
+    -> Stage<'scope, T, InstructionSite, P> {
+        Matcher::nodes::<T, P>().direct_callers()
     }
     pub fn root_functions<'scope, T: HasAddress + Send + Sync + 'scope, P: Send + Sync + 'scope>()
     -> Stage<'scope, T, FunctionEntry, P> {

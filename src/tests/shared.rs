@@ -1673,6 +1673,27 @@ fn indirect_reference_image() -> Image<'static> {
 }
 
 #[test]
+fn direct_callers_require_a_reachable_call_to_the_exact_target() {
+    let mut text = vec![0x90; 256];
+    relative(&mut text, 8, &[0xe8], TARGET);
+    relative(&mut text, 16, &[0xe9], TARGET); // tail jump
+    relative(&mut text, 24, &[0xe8], TARGET); // unreachable after the jump
+    text[64..66].copy_from_slice(&[0x48, 0xb8]); // movabs rax, imm64
+    relative(&mut text, 66, &[0xe8], TARGET); // opcode inside the immediate
+    relative(&mut text, 80, &[0xe8], TARGET);
+    let matcher = BinaryMatcher::address(TARGET).direct_callers();
+    assert_eq!(run(&image(text), matcher).unwrap(), [TEXT + 8, TEXT + 80]);
+    assert!(
+        run(
+            &indirect_reference_image(),
+            BinaryMatcher::address(TARGET).then(stages::direct_callers())
+        )
+        .unwrap()
+        .is_empty()
+    );
+}
+
+#[test]
 fn references_and_callers_retain_indirect_pointer_scan_behavior() {
     let image = indirect_reference_image();
     assert_eq!(

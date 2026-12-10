@@ -66,6 +66,48 @@ fn root_function(
     image.get_root_function(address)
 }
 
+pub(super) async fn direct_callers(
+    ctx: MatchContext<'_, '_>,
+    target: u64,
+) -> Result<Vec<InstructionSite>> {
+    use patternsleuth::scanner::Pattern;
+
+    let pattern = Pattern::new(format!("e8 X0x{target:X}")).expect("generated near-call pattern");
+    let mut roots = HashSet::new();
+    let mut sites = Vec::new();
+    for hit in ctx.scan(pattern).await {
+        let Some(root) = root_entry(ctx.image(), hit)? else {
+            continue;
+        };
+        if !roots.insert(root.start) {
+            continue;
+        }
+        // Decode from the function entry even for a scoped query: an E8 inside
+        // an immediate is not a callsite. Apply the query bounds to the result.
+        let full_image = MatchContext::new(ctx.native());
+        let instructions = crate::disassembly::collect(full_image, root, &|op| {
+            matches!(
+                op.flow_control(),
+                FlowControl::IndirectBranch | FlowControl::Exception | FlowControl::Interrupt
+            )
+        })?;
+        sites.extend(
+            instructions
+                .iter()
+                .filter(|op| {
+                    op.is_call_near()
+                        && op.near_branch_target() == target
+                        && ctx.bounds().is_none_or(|bounds| {
+                            bounds.contains(&op.ip()) && op.next_ip() <= bounds.end
+                        })
+                })
+                .map(|op| InstructionSite(op.ip())),
+        );
+    }
+    sites.sort_unstable_by_key(|site| site.0);
+    Ok(sites)
+}
+
 /// Visit reachable blocks without following branches outside the containing root.
 pub(super) fn function_calls(ctx: MatchContext<'_, '_>, address: u64) -> Result<Vec<Call>> {
     let image = ctx.image();
