@@ -16,6 +16,29 @@ mod pe {
     include!("tests/shared.rs");
 
     #[test]
+    fn vtable_calls_in_contiguous_chained_unwind_entries() {
+        let mut text = vec![0x90; 128];
+        text[..3].copy_from_slice(&[0x48, 0x8b, 0x01]); // mov rax, [rcx]
+        text[64..68].copy_from_slice(&[0xff, 0x50, 24, 0xc3]); // call [rax+24]; ret
+        let mut unwind = vec![1, 0, 0, 0, 0x21, 0, 0, 0]; // second record chains to first
+        unwind.extend(
+            [0x1000u32, 0x1040, 0x3000]
+                .into_iter()
+                .flat_map(u32::to_le_bytes),
+        );
+        unwind.push(0);
+        let image = image(text).without_section(".xdata").with_section(section(
+            ".xdata",
+            BASE + 0x3000,
+            SectionKind::ReadOnlyData,
+            unwind,
+        ));
+        let calls = run_stage(&image, BinaryMatcher::address(TEXT).vtable_calls(), ()).unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].slot_byte_offset, 24);
+    }
+
+    #[test]
     fn xrefs_propagate_unwind_memory_errors() {
         let mut text = vec![0x90; 256];
         relative(&mut text, 8, &[0xe8], TARGET);

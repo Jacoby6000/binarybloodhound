@@ -13,12 +13,23 @@ pub(super) fn root_entry(image: &Image<'_>, address: u64) -> Result<Option<Funct
     let Some(function) = root_function(image, address)? else {
         return Ok(None);
     };
-    let entry = FunctionEntry {
+    let mut entry = FunctionEntry {
         start: function.range.start,
         end: function.range.end,
         unwind: (function.unwind != 0).then_some(function.unwind),
     };
     entry.checked_range()?;
+    // A single PE function can have consecutive .pdata entries with different
+    // unwind programs. Include only entries chained to this same root.
+    while let Some(next) = image.get_function(entry.end)? {
+        if next.range.start != entry.end
+            || next.range.end <= entry.end
+            || root_function(image, entry.end)?.is_none_or(|root| root.range.start != entry.start)
+        {
+            break;
+        }
+        entry.end = next.range.end;
+    }
     Ok(Some(entry))
 }
 
