@@ -8,6 +8,13 @@ pub struct Address(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InstructionSite(pub u64);
 
+/// Direct x86-64 rel32 transfer encodings supported by `Matcher::callers_via`.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum CallerOpcode {
+    CallRel32,
+    JmpRel32,
+}
+
 /// Root-function metadata. The end address is exclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionEntry {
@@ -37,6 +44,61 @@ impl FunctionEntry {
 pub struct Call {
     pub site: InstructionSite,
     pub target: Address,
+}
+
+/// A candidate virtual call on the object from which the table was loaded.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VtableCall {
+    pub site: InstructionSite,
+    /// Byte displacement from the object to the table pointer.
+    pub vptr_byte_offset: i64,
+    /// Byte displacement within the table, not a slot index.
+    pub slot_byte_offset: usize,
+    pub object_instance_origin: ValueOrigin,
+}
+
+/// Provenance of a Windows x64 register value, not a runtime pointer or type proof.
+/// Register copies preserve the original source. `CallReturn` identifies the producing
+/// callsite even when an indirect call's target is unknown. `GlobalLoad` describes the
+/// storage slot: it does not imply the pointee is statically allocated. `FieldLoad` and
+/// `Load` read memory; `ImageAddress` and `AddressExpression` do not. The latter can
+/// recursively describe a runtime index as well as a base pointer.
+///
+/// There is no representation for general arithmetic (e.g., XOR or bit masks), branch
+/// predicates, conditional alternatives, stack spill/reload identity, or allocation type.
+/// Unsupported writes and oversized expressions use `Unclassified`. Conflicting incoming
+/// values at a join lose identity. Two loads from the same location need not return the
+/// same object: equal origins, including `Unclassified`, never establish pointer equality.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ValueOrigin {
+    EntryRegister(iced_x86::Register),
+    CallReturn {
+        site: InstructionSite,
+        target: Option<Address>,
+    },
+    /// The value read from an image address, not the address itself.
+    GlobalLoad {
+        slot: Address,
+    },
+    FieldLoad {
+        base: Box<ValueOrigin>,
+        byte_offset: i64,
+    },
+    /// The value read from a computed address.
+    Load {
+        address: Box<ValueOrigin>,
+    },
+    /// The computed address `base + index * scale + displacement`, without a memory read.
+    /// An absent base or index contributes zero; `scale` applies only to a present index.
+    AddressExpression {
+        base: Option<Box<ValueOrigin>>,
+        index: Option<Box<ValueOrigin>>,
+        scale: u8,
+        displacement: i64,
+    },
+    /// An address used directly, without a load.
+    ImageAddress(Address),
+    Unclassified,
 }
 
 pub trait HasAddress {

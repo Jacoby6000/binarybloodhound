@@ -1672,6 +1672,34 @@ fn indirect_reference_image() -> Image<'static> {
     ))
 }
 
+#[test_case::test_case(&[CallerOpcode::CallRel32], &[8, 80]; "calls")]
+#[test_case::test_case(&[CallerOpcode::JmpRel32], &[16]; "jumps")]
+#[test_case::test_case(&[CallerOpcode::JmpRel32, CallerOpcode::CallRel32, CallerOpcode::JmpRel32], &[8, 16, 80]; "both without duplicates")]
+#[test_case::test_case(&[], &[]; "empty selection")]
+fn callers_via_returns_only_reachable_selected_transfers(opcodes: &[CallerOpcode], offsets: &[u64]) {
+    let mut text = vec![0x90; 256];
+    relative(&mut text, 8, &[0xe8], TARGET);
+    relative(&mut text, 16, &[0xe9], TARGET); // tail jump
+    relative(&mut text, 24, &[0xe8], TARGET); // unreachable after the jump
+    text[64..66].copy_from_slice(&[0x48, 0xb8]); // movabs rax, imm64
+    relative(&mut text, 66, &[0xe8], TARGET); // opcode inside the immediate
+    relative(&mut text, 80, &[0xe8], TARGET);
+    let matcher = BinaryMatcher::address(TARGET).callers_via(opcodes.iter().copied());
+    assert_eq!(run(&image(text), matcher).unwrap(), offsets.iter().map(|offset| TEXT + offset).collect::<Vec<_>>());
+}
+
+#[test]
+fn callers_via_requires_the_exact_target() {
+    assert!(
+        run(
+            &indirect_reference_image(),
+            BinaryMatcher::address(TARGET).then(stages::callers_via([CallerOpcode::CallRel32]))
+        )
+        .unwrap()
+        .is_empty()
+    );
+}
+
 #[test]
 fn references_and_callers_retain_indirect_pointer_scan_behavior() {
     let image = indirect_reference_image();
@@ -2222,4 +2250,64 @@ fn call_graph() -> Image<'static> {
     relative(&mut text, 0x118, &[0xe9], OTHER_CALLER);
 
     construct_image(text, 5)
+}
+
+fn vtable_calls(bytes: &[u8]) -> Vec<VtableCall> {
+    run_stage(
+        &image(bytes.to_vec()),
+        BinaryMatcher::address(TEXT).vtable_calls(),
+        (),
+    )
+    .unwrap()
+}
+
+#[test]
+fn vtable_calls_report_the_callsite_and_both_offsets() {
+    let bytes = [0x48, 0x8b, 0x41, 16, 0xff, 0x50, 40, 0xc3];
+    assert_eq!(
+        vtable_calls(&bytes),
+        [VtableCall {
+            site: InstructionSite(TEXT + 4),
+            vptr_byte_offset: 16,
+            slot_byte_offset: 40,
+            object_instance_origin: ValueOrigin::EntryRegister(iced_x86::Register::RCX),
+        }]
+    );
+}
+
+#[test_case::test_case(&[0x48, 0x8b, 0x01, 0x48, 0x89, 0xd1]; "object replaced after table load")]
+#[test_case::test_case(&[0x48, 0x8b, 0x0e, 0x48, 0x8b, 0x01, 0x48, 0x8b, 0x0e]; "second load from same field")]
+#[test_case::test_case(&[0x48, 0x8b, 0x01, 0x74, 3, 0x48, 0x89, 0xd1]; "object replaced on one path")]
+fn unproven_vtable_receiver_is_not_a_candidate(setup: &[u8]) {
+    let mut bytes = setup.to_vec();
+    bytes.extend_from_slice(&[0xff, 0x50, 8, 0xc3]); // call [rax + 8]; ret
+    assert!(vtable_calls(&bytes).is_empty());
+}
+
+#[test]
+fn far_pointer_call_is_not_a_vtable_slot() {
+    // mov rax,[rcx]; call far [rax + 8]; ret
+    assert!(vtable_calls(&[0x48, 0x8b, 0x01, 0x48, 0xff, 0x58, 8, 0xc3]).is_empty());
+}
+
+#[test_case::test_case(&[0x48, 0x89, 0xf1], true; "restore saved receiver")]
+#[test_case::test_case(&[0x48, 0x89, 0xf9], false; "different receiver")]
+#[test_case::test_case(&[0x48, 0x89, 0xf1, 0x48, 0x89, 0xc3], false; "overwritten slot register")]
+fn preloaded_vtable_slot_across_a_call(setup: &[u8], expected: bool) {
+    let mut bytes = vec![
+        0x48, 0x89, 0xce, // mov rsi, rcx
+        0x48, 0x8b, 0x41, 16, // mov rax, [rcx+16]
+        0x48, 0x8b, 0x58, 40, // mov rbx, [rax+40]
+        0xe8, 0, 0, 0, 0, // intervening call clobbers rax and rcx
+    ];
+    bytes.extend_from_slice(setup);
+    let site = InstructionSite(TEXT + bytes.len() as u64);
+    bytes.extend_from_slice(&[0xff, 0xd3, 0xc3]); // call rbx; ret
+    let call = VtableCall {
+        site,
+        vptr_byte_offset: 16,
+        slot_byte_offset: 40,
+        object_instance_origin: ValueOrigin::EntryRegister(iced_x86::Register::RCX),
+    };
+    assert_eq!(vtable_calls(&bytes), expected.then_some(call).as_slice());
 }

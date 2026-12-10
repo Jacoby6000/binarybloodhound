@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use futures::future::BoxFuture;
 use patternsleuth::{
@@ -7,8 +7,8 @@ use patternsleuth::{
 };
 
 use crate::{
-    Address, Call, Cardinality, Composition, Control, FunctionEntry, HasAddress, InstructionSite,
-    MatchContext, Matcher, Trace, Variable, disassembly,
+    Address, Call, CallerOpcode, Cardinality, Composition, Control, FunctionEntry, HasAddress,
+    InstructionSite, MatchContext, Matcher, Trace, Variable, disassembly,
     functions::{function_calls, root_entry},
     pipeline::Run,
 };
@@ -72,6 +72,14 @@ impl<
     pub fn callers(self) -> Matcher<'scope, I, InstructionSite, Variable, Trace<T, P>> {
         self.reference_sites(ReferenceKind::Calls)
     }
+    /// Find reachable transfers to this exact target using any of the selected encodings.
+    /// Requires a known function root. An empty selection produces no sites.
+    pub fn callers_via(
+        self,
+        opcodes: impl IntoIterator<Item = CallerOpcode>,
+    ) -> Matcher<'scope, I, InstructionSite, Variable, Trace<T, P>> {
+        self.reference_sites(ReferenceKind::Via(opcodes.into_iter().collect()))
+    }
     fn reference_sites(
         self,
         kind: ReferenceKind,
@@ -89,6 +97,18 @@ impl<
     pub fn calls(self) -> Matcher<'scope, I, Call, Variable, Trace<T, P>> {
         self.with_context()
             .try_expand(|(ctx, node)| function_calls(ctx, node.address()))
+    }
+    /// Find Windows x64 virtual-call candidates in a forward-only root function.
+    /// Matches both a memory-slot call and a call through a previously loaded slot
+    /// register. Requires a matching RCX object and table load. Conflicting register facts
+    /// are forgotten at joins. See [`crate::ValueOrigin`] for representable sources.
+    pub fn vtable_calls(self) -> Matcher<'scope, I, crate::VtableCall, Variable, Trace<T, P>> {
+        self.with_context().try_expand(|(ctx, node)| {
+            let Some(root) = root_entry(ctx.image(), node.address())? else {
+                return Ok(Vec::new());
+            };
+            crate::vtable::calls(ctx, root)
+        })
     }
     pub fn callees(self) -> Matcher<'scope, I, Address, Variable, Trace<Call, Trace<T, P>>> {
         self.calls().map(|node| node.value.target)
@@ -124,8 +144,8 @@ impl<
     }
 }
 
-#[derive(Clone, Copy)]
 enum ReferenceKind {
+    Via(BTreeSet<CallerOpcode>),
     Data,
     Calls,
     Both,
@@ -156,6 +176,13 @@ impl<
             let mut result = Vec::new();
             for node in self.matcher.run_in(input, ctx).await? {
                 let address = node.address();
+                if let ReferenceKind::Via(opcodes) = &self.kind {
+                    result.extend(Trace::children(
+                        crate::functions::callers_via(ctx, address, opcodes).await?,
+                        node,
+                    ));
+                    continue;
+                }
                 let calls_only = matches!(self.kind, ReferenceKind::Calls);
                 let mut addresses = ctx.references(&[address], calls_only).await;
                 if matches!(self.kind, ReferenceKind::Both) {
@@ -286,6 +313,11 @@ pub mod stages {
     pub fn callers<'scope, T: HasAddress + Send + Sync + 'scope, P: Send + Sync + 'scope>()
     -> Stage<'scope, T, InstructionSite, P> {
         Matcher::nodes::<T, P>().callers()
+    }
+    pub fn callers_via<'scope, T: HasAddress + Send + Sync + 'scope, P: Send + Sync + 'scope>(
+        opcodes: impl IntoIterator<Item = CallerOpcode>,
+    ) -> Stage<'scope, T, InstructionSite, P> {
+        Matcher::nodes::<T, P>().callers_via(opcodes)
     }
     pub fn root_functions<'scope, T: HasAddress + Send + Sync + 'scope, P: Send + Sync + 'scope>()
     -> Stage<'scope, T, FunctionEntry, P> {
