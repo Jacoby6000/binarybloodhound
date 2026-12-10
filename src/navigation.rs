@@ -91,7 +91,8 @@ impl<
             .try_expand(|(ctx, node)| function_calls(ctx, node.address()))
     }
     /// Find Windows x64 virtual-call candidates in a forward-only root function.
-    /// Requires a matching RCX object and table load. Conflicting register facts
+    /// Matches both a memory-slot call and a call through a previously loaded slot
+    /// register. Requires a matching RCX object and table load. Conflicting register facts
     /// are forgotten at joins. See [`crate::ValueOrigin`] for representable sources.
     pub fn vtable_calls(self) -> Matcher<'scope, I, crate::VtableCall, Variable, Trace<T, P>> {
         self.with_context().try_expand(|(ctx, node)| {

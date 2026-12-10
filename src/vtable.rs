@@ -17,6 +17,9 @@ struct Value {
     origin: ValueOrigin,
     size: usize,
     loaded_from: Option<(Weak<Value>, i64)>,
+    // For a second dereference, retain the first load's receiver identity even
+    // if the register holding the intermediate table is subsequently clobbered.
+    base_load: Option<(Weak<Value>, i64)>,
 }
 impl Value {
     fn new(origin: ValueOrigin) -> Arc<Self> {
@@ -24,6 +27,7 @@ impl Value {
             origin,
             size: 1,
             loaded_from: None,
+            base_load: None,
         })
     }
 }
@@ -125,23 +129,36 @@ impl VtableCallTracker {
             origin,
             size: size.min(MAX_ORIGIN_SIZE + 1),
             loaded_from: field_base.map(|v| (Arc::downgrade(v), displacement)),
+            base_load: field_base.and_then(|v| v.loaded_from.clone()),
         })
     }
 
     fn candidate(&self, op: &Instruction) -> Option<VtableCall> {
-        if !op.is_call_near_indirect()
-            || op.op0_kind() != OpKind::Memory
-            || op.memory_index() != Register::None
-            || op.segment_prefix() != Register::None
-        {
+        if !op.is_call_near_indirect() {
             return None;
         }
-        let slot = op.memory_displacement64();
+        let ((source, vptr), slot) = match op.op0_kind() {
+            OpKind::Memory
+                if op.memory_index() == Register::None && op.segment_prefix() == Register::None =>
+            {
+                (
+                    self.get(op.memory_base())?.loaded_from.as_ref()?,
+                    op.memory_displacement64(),
+                )
+            }
+            OpKind::Register => {
+                let entry = self.get(op.op0_register())?;
+                (
+                    entry.base_load.as_ref()?,
+                    entry.loaded_from.as_ref()?.1 as u64,
+                )
+            }
+            _ => return None,
+        };
         if slot > i32::MAX as u64 || !slot.is_multiple_of(8) {
             return None;
         }
         let object = self.get(Register::RCX)?;
-        let (source, vptr) = self.get(op.memory_base())?.loaded_from.as_ref()?;
         std::ptr::eq(Arc::as_ptr(object), source.as_ptr()).then(|| VtableCall {
             site: InstructionSite(op.ip()),
             vptr_byte_offset: *vptr,

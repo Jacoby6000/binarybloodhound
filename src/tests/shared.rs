@@ -2261,3 +2261,25 @@ fn far_pointer_call_is_not_a_vtable_slot() {
     // mov rax,[rcx]; call far [rax + 8]; ret
     assert!(vtable_calls(&[0x48, 0x8b, 0x01, 0x48, 0xff, 0x58, 8, 0xc3]).is_empty());
 }
+
+#[test_case::test_case(&[0x48, 0x89, 0xf1], true; "restore saved receiver")]
+#[test_case::test_case(&[0x48, 0x89, 0xf9], false; "different receiver")]
+#[test_case::test_case(&[0x48, 0x89, 0xf1, 0x48, 0x89, 0xc3], false; "overwritten slot register")]
+fn preloaded_vtable_slot_across_a_call(setup: &[u8], expected: bool) {
+    let mut bytes = vec![
+        0x48, 0x89, 0xce, // mov rsi, rcx
+        0x48, 0x8b, 0x41, 16, // mov rax, [rcx+16]
+        0x48, 0x8b, 0x58, 40, // mov rbx, [rax+40]
+        0xe8, 0, 0, 0, 0, // intervening call clobbers rax and rcx
+    ];
+    bytes.extend_from_slice(setup);
+    let site = InstructionSite(TEXT + bytes.len() as u64);
+    bytes.extend_from_slice(&[0xff, 0xd3, 0xc3]); // call rbx; ret
+    let call = VtableCall {
+        site,
+        vptr_byte_offset: 16,
+        slot_byte_offset: 40,
+        object_instance_origin: ValueOrigin::EntryRegister(iced_x86::Register::RCX),
+    };
+    assert_eq!(vtable_calls(&bytes), expected.then_some(call).as_slice());
+}
