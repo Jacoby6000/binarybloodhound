@@ -8,6 +8,13 @@ pub struct Address(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InstructionSite(pub u64);
 
+/// Direct x86-64 rel32 transfer encodings supported by `Matcher::callers_via`.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum CallerOpcode {
+    CallRel32,
+    JmpRel32,
+}
+
 /// Root-function metadata. The end address is exclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FunctionEntry {

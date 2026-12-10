@@ -1672,8 +1672,11 @@ fn indirect_reference_image() -> Image<'static> {
     ))
 }
 
-#[test]
-fn direct_callers_require_a_reachable_call_to_the_exact_target() {
+#[test_case::test_case(&[CallerOpcode::CallRel32], &[8, 80]; "calls")]
+#[test_case::test_case(&[CallerOpcode::JmpRel32], &[16]; "jumps")]
+#[test_case::test_case(&[CallerOpcode::JmpRel32, CallerOpcode::CallRel32, CallerOpcode::JmpRel32], &[8, 16, 80]; "both without duplicates")]
+#[test_case::test_case(&[], &[]; "empty selection")]
+fn callers_via_returns_only_reachable_selected_transfers(opcodes: &[CallerOpcode], offsets: &[u64]) {
     let mut text = vec![0x90; 256];
     relative(&mut text, 8, &[0xe8], TARGET);
     relative(&mut text, 16, &[0xe9], TARGET); // tail jump
@@ -1681,12 +1684,16 @@ fn direct_callers_require_a_reachable_call_to_the_exact_target() {
     text[64..66].copy_from_slice(&[0x48, 0xb8]); // movabs rax, imm64
     relative(&mut text, 66, &[0xe8], TARGET); // opcode inside the immediate
     relative(&mut text, 80, &[0xe8], TARGET);
-    let matcher = BinaryMatcher::address(TARGET).direct_callers();
-    assert_eq!(run(&image(text), matcher).unwrap(), [TEXT + 8, TEXT + 80]);
+    let matcher = BinaryMatcher::address(TARGET).callers_via(opcodes.iter().copied());
+    assert_eq!(run(&image(text), matcher).unwrap(), offsets.iter().map(|offset| TEXT + offset).collect::<Vec<_>>());
+}
+
+#[test]
+fn callers_via_requires_the_exact_target() {
     assert!(
         run(
             &indirect_reference_image(),
-            BinaryMatcher::address(TARGET).then(stages::direct_callers())
+            BinaryMatcher::address(TARGET).then(stages::callers_via([CallerOpcode::CallRel32]))
         )
         .unwrap()
         .is_empty()

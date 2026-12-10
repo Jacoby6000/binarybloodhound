@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use iced_x86::{Decoder, DecoderOptions, FlowControl};
 use patternsleuth::{
@@ -7,7 +7,7 @@ use patternsleuth::{
     resolvers::{ResolveError, Result},
 };
 
-use crate::{Address, Call, FunctionEntry, InstructionSite, MatchContext};
+use crate::{Address, Call, CallerOpcode, FunctionEntry, InstructionSite, MatchContext};
 
 pub(super) fn root_entry(image: &Image<'_>, address: u64) -> Result<Option<FunctionEntry>> {
     let Some(function) = root_function(image, address)? else {
@@ -66,16 +66,26 @@ fn root_function(
     image.get_root_function(address)
 }
 
-pub(super) async fn direct_callers(
+pub(super) async fn callers_via(
     ctx: MatchContext<'_, '_>,
     target: u64,
+    opcodes: &BTreeSet<CallerOpcode>,
 ) -> Result<Vec<InstructionSite>> {
     use patternsleuth::scanner::Pattern;
 
-    let pattern = Pattern::new(format!("e8 X0x{target:X}")).expect("generated near-call pattern");
+    let mut hits = Vec::new();
+    for opcode in opcodes {
+        let byte = match opcode {
+            CallerOpcode::CallRel32 => "e8",
+            CallerOpcode::JmpRel32 => "e9",
+        };
+        let pattern =
+            Pattern::new(format!("{byte} X0x{target:X}")).expect("generated transfer pattern");
+        hits.extend(ctx.scan(pattern).await);
+    }
     let mut roots = HashSet::new();
     let mut sites = Vec::new();
-    for hit in ctx.scan(pattern).await {
+    for hit in hits {
         let Some(root) = root_entry(ctx.image(), hit)? else {
             continue;
         };
@@ -95,7 +105,12 @@ pub(super) async fn direct_callers(
             instructions
                 .iter()
                 .filter(|op| {
-                    op.is_call_near()
+                    let selected = match op.code() {
+                        iced_x86::Code::Call_rel32_64 => opcodes.contains(&CallerOpcode::CallRel32),
+                        iced_x86::Code::Jmp_rel32_64 => opcodes.contains(&CallerOpcode::JmpRel32),
+                        _ => false,
+                    };
+                    selected
                         && op.near_branch_target() == target
                         && ctx.bounds().is_none_or(|bounds| {
                             bounds.contains(&op.ip()) && op.next_ip() <= bounds.end

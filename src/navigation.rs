@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use futures::future::BoxFuture;
 use patternsleuth::{
@@ -7,8 +7,8 @@ use patternsleuth::{
 };
 
 use crate::{
-    Address, Call, Cardinality, Composition, Control, FunctionEntry, HasAddress, InstructionSite,
-    MatchContext, Matcher, Trace, Variable, disassembly,
+    Address, Call, CallerOpcode, Cardinality, Composition, Control, FunctionEntry, HasAddress,
+    InstructionSite, MatchContext, Matcher, Trace, Variable, disassembly,
     functions::{function_calls, root_entry},
     pipeline::Run,
 };
@@ -72,10 +72,13 @@ impl<
     pub fn callers(self) -> Matcher<'scope, I, InstructionSite, Variable, Trace<T, P>> {
         self.reference_sites(ReferenceKind::Calls)
     }
-    /// Find reachable direct near-call instructions that target this address exactly.
-    /// Requires a known function root. Tail jumps and pointer references do not qualify.
-    pub fn direct_callers(self) -> Matcher<'scope, I, InstructionSite, Variable, Trace<T, P>> {
-        self.reference_sites(ReferenceKind::DirectCalls)
+    /// Find reachable transfers to this exact target using any of the selected encodings.
+    /// Requires a known function root. An empty selection produces no sites.
+    pub fn callers_via(
+        self,
+        opcodes: impl IntoIterator<Item = CallerOpcode>,
+    ) -> Matcher<'scope, I, InstructionSite, Variable, Trace<T, P>> {
+        self.reference_sites(ReferenceKind::Via(opcodes.into_iter().collect()))
     }
     fn reference_sites(
         self,
@@ -141,9 +144,8 @@ impl<
     }
 }
 
-#[derive(Clone, Copy)]
 enum ReferenceKind {
-    DirectCalls,
+    Via(BTreeSet<CallerOpcode>),
     Data,
     Calls,
     Both,
@@ -174,9 +176,9 @@ impl<
             let mut result = Vec::new();
             for node in self.matcher.run_in(input, ctx).await? {
                 let address = node.address();
-                if matches!(self.kind, ReferenceKind::DirectCalls) {
+                if let ReferenceKind::Via(opcodes) = &self.kind {
                     result.extend(Trace::children(
-                        crate::functions::direct_callers(ctx, address).await?,
+                        crate::functions::callers_via(ctx, address, opcodes).await?,
                         node,
                     ));
                     continue;
@@ -312,9 +314,10 @@ pub mod stages {
     -> Stage<'scope, T, InstructionSite, P> {
         Matcher::nodes::<T, P>().callers()
     }
-    pub fn direct_callers<'scope, T: HasAddress + Send + Sync + 'scope, P: Send + Sync + 'scope>()
-    -> Stage<'scope, T, InstructionSite, P> {
-        Matcher::nodes::<T, P>().direct_callers()
+    pub fn callers_via<'scope, T: HasAddress + Send + Sync + 'scope, P: Send + Sync + 'scope>(
+        opcodes: impl IntoIterator<Item = CallerOpcode>,
+    ) -> Stage<'scope, T, InstructionSite, P> {
+        Matcher::nodes::<T, P>().callers_via(opcodes)
     }
     pub fn root_functions<'scope, T: HasAddress + Send + Sync + 'scope, P: Send + Sync + 'scope>()
     -> Stage<'scope, T, FunctionEntry, P> {

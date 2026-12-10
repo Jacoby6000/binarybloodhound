@@ -46,7 +46,8 @@ pub use disassembly::Control;
 pub use evaluation::MatchContext;
 pub use navigation::stages;
 pub use nodes::{
-    Address, Call, FunctionEntry, HasAddress, InstructionSite, ValueOrigin, VtableCall,
+    Address, Call, CallerOpcode, FunctionEntry, HasAddress, InstructionSite, ValueOrigin,
+    VtableCall,
 };
 pub use pipeline::{Matcher, Resolved};
 pub use provenance::{Composition, Contributor, Function, Reference, Trace};
